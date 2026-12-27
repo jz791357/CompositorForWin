@@ -399,11 +399,11 @@ public sealed class CanvasView : FrameworkElement
                 _strokeInProgress = true;
                 _lastDocumentPoint = document;
                 _loggedExtend = false;
+                _session.BeginStroke();   // resolves the active layer first (may grow one)
                 var active = _session.Document!.ActiveLayer;
                 App.Log($"paint begin: tool={_session.Tool} doc=({document.X:0.#},{document.Y:0.#}) " +
                         $"active={(active?.Name ?? "none")}/{(active is null ? "—" : active.Pixels is null ? "no pixels" : $"{active.Width}x{active.Height}")} " +
                         $"brush size={_session.Brush.Size:0.#} hardness={_session.Brush.Hardness:0.##} opacity={_session.Brush.Opacity:0.##}");
-                _session.BeginStroke();
                 _session.ExtendStroke(document, document);
                 CaptureMouse();
             }

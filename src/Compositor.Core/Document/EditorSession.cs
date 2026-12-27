@@ -45,6 +45,10 @@ public sealed partial class EditorSession
     {
         Document = CanvasDocument.FromSnapshot(snapshot);
         ActiveLayerID = snapshot.Manifest.ActiveLayerID;
+        // Early-build projects can save a null or dangling activeLayerID; the panel and
+        // the brush both want a live selection, so fall back to the topmost pixel layer.
+        if (ActiveLayerID is not { } id || Document.Layers.All(l => l.Id != id))
+            ActiveLayerID = Document.Layers.LastOrDefault(l => l.Pixels is not null)?.Id;
         History.Reset();
         History.MarkSaved();
         Changed?.Invoke();
@@ -220,9 +224,25 @@ public sealed partial class EditorSession
     /// history entry.
     public void BeginStroke()
     {
-        if (Document?.Layers is not { } layers || ActiveLayerID is not { } id) return;
-        var layer = layers.FirstOrDefault(l => l.Id == id);
-        if (layer is null) return;
+        if (Document?.Layers is not { } layers) return;
+        // Painting needs an active layer. Projects saved by early builds could carry a
+        // null activeLayerID (or no layers at all), and deleting the last layer can
+        // empty the document — rather than no-op silently, fall back to the topmost
+        // pixel layer, or grow a fresh one when there is nothing to fall back to.
+        if (ActiveLayerID is not { } id || layers.All(l => l.Id != id))
+        {
+            var paintable = layers.LastOrDefault(l => l.Pixels is not null);
+            if (paintable is not null)
+            {
+                ActiveLayerID = paintable.Id;
+            }
+            else
+            {
+                var grown = ImageLayer.Blank(Guid.NewGuid(), Document.Width, Document.Height, "Layer 1");
+                layers.Add(grown);
+                ActiveLayerID = grown.Id;
+            }
+        }
         BeginEdit(_strokeTarget == StrokeTarget.LayerPixels ? "Paint" : "Paint Mask");
         _strokeTouched = false;
         // Copy-on-first-touch keeps untouched strokes a no-op for history.

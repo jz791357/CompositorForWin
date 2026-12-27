@@ -1,3 +1,4 @@
+using Compositor.IO;
 using Compositor.Document;
 using Compositor.Rendering;
 using Xunit;
@@ -480,5 +481,80 @@ public class BackgroundLayerTests
         session.ExtendStroke(new(5, 5), new(5, 6));
         session.EndStroke();
         Assert.Equal(90, background.Pixels[(5 * 32 + 5) * 4]);
+    }
+}
+
+public class DegenerateSelectionTests
+{
+    private static ProjectSnapshot SnapshotWith(bool withLayer, Guid? active = null)
+    {
+        Guid? id = withLayer ? Guid.NewGuid() : null;
+        return new ProjectSnapshot
+        {
+            Manifest = new ProjectManifest
+            {
+                DocumentID = Guid.NewGuid(),
+                Width = 64,
+                Height = 64,
+                ActiveLayerID = active,
+                Layers = id is null
+                    ? []
+                    : [new ProjectLayerRecord
+                    {
+                        Id = id.Value, Name = "Old",
+                        IsVisible = true,
+                        Transform = new LayerTransform(new CGPoint(0, 0), new CGSize(64, 64)),
+                        ImageFile = $"{id.Value.ToString("D").ToUpperInvariant()}.png",
+                    }],
+            },
+            Images = id is null ? [] : new Dictionary<Guid, ImportedImage>
+            {
+                [id.Value] = new ImportedImage
+                {
+                    Width = 64, Height = 64, Kind = PngPixelKind.Rgba8,
+                    Pixels = new byte[64 * 64 * 4], Thumbnail = [], Name = "Old",
+                },
+            },
+        };
+    }
+
+    [Fact]
+    public void PaintingOnAnEmptyDocumentGrowsALayer()
+    {
+        // Early builds saved zero-layer projects; painting must not silently no-op.
+        var session = new EditorSession();
+        session.LoadSnapshot(SnapshotWith(withLayer: false));
+        session.Brush = new(Red: 90, Size: 4, Hardness: 1, Opacity: 1);
+        session.BeginStroke();
+        session.ExtendStroke(new(5, 5), new(5, 6));
+        session.EndStroke();
+        var layer = Assert.Single(session.Document!.Layers);
+        Assert.Equal("Layer 1", layer.Name);
+        Assert.Equal(90, layer.Pixels![(5 * 64 + 5) * 4]);
+    }
+
+    [Fact]
+    public void OldProjectWithLayersButNoSelectionPaintsOnTheTopLayer()
+    {
+        // The exact VM scenario: layers exist, activeLayerID is null.
+        var session = new EditorSession();
+        session.LoadSnapshot(SnapshotWith(withLayer: true));
+        Assert.NotNull(session.ActiveLayerID);              // fallback selected the layer
+        var before = session.Document!.Layers[0].Pixels!;
+        session.Brush = new(Red: 90, Size: 4, Hardness: 1, Opacity: 1);
+        session.BeginStroke();
+        session.ExtendStroke(new(10, 10), new(10, 11));
+        session.EndStroke();
+        var after = session.Document!.Layers[0].Pixels!;
+        Assert.Equal(90, after[(10 * 64 + 10) * 4]);         // painted
+        Assert.NotSame(before, after);                      // copy-on-first-touch held
+    }
+
+    [Fact]
+    public void DanglingSelectionFallsBackToo()
+    {
+        var session = new EditorSession();
+        session.LoadSnapshot(SnapshotWith(withLayer: true, active: Guid.NewGuid()));
+        Assert.Equal(session.Document!.Layers[0].Id, session.ActiveLayerID);
     }
 }
