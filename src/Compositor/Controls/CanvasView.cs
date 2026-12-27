@@ -40,13 +40,26 @@ public sealed class CanvasView : FrameworkElement
         _session = session;
         _session.Changed += () => Dispatcher.Invoke(() =>
         {
-            RebuildAll();
-            InvalidateVisual();
+            try
+            {
+                RebuildAll();
+                InvalidateVisual();
+            }
+            catch (Exception error)
+            {
+                // A render failure must leave its trace even if a dialog follows.
+                App.Log($"render failed: {error}");
+                throw;
+            }
         });
         Focusable = true;
         ClipToBounds = true;
         Loaded += (_, _) => Keyboard.Focus(this);
     }
+
+    // Brush-drag telemetry: enough to see tool state, the active layer and the
+    // document point when a paint attempt produces nothing (VM reports).
+    private bool _loggedExtend;
 
     // Tool-dependent cursors, refreshed whenever the session changes.
     private void UpdateCursor() =>
@@ -385,6 +398,11 @@ public sealed class CanvasView : FrameworkElement
             {
                 _strokeInProgress = true;
                 _lastDocumentPoint = document;
+                _loggedExtend = false;
+                var active = _session.Document!.ActiveLayer;
+                App.Log($"paint begin: tool={_session.Tool} doc=({document.X:0.#},{document.Y:0.#}) " +
+                        $"active={(active?.Name ?? "none")}/{(active is null ? "—" : active.Pixels is null ? "no pixels" : $"{active.Width}x{active.Height}")} " +
+                        $"brush size={_session.Brush.Size:0.#} hardness={_session.Brush.Hardness:0.##} opacity={_session.Brush.Opacity:0.##}");
                 _session.BeginStroke();
                 _session.ExtendStroke(document, document);
                 CaptureMouse();
@@ -431,6 +449,11 @@ public sealed class CanvasView : FrameworkElement
         if (_lastDocumentPoint is { } previous && e.LeftButton == MouseButtonState.Pressed)
         {
             var document = ScreenToDocument(position);
+            if (!_loggedExtend)
+            {
+                _loggedExtend = true;
+                App.Log($"paint extend: ({previous.X:0.#},{previous.Y:0.#}) → ({document.X:0.#},{document.Y:0.#})");
+            }
             _session.ExtendStroke(previous, document);
             _lastDocumentPoint = document;
         }
@@ -459,6 +482,7 @@ public sealed class CanvasView : FrameworkElement
         }
         if (_lastDocumentPoint is not null)
         {
+            App.Log("paint end");
             _session.EndStroke();
             _lastDocumentPoint = null;
         }

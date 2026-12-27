@@ -40,9 +40,27 @@ public partial class App : Application
 
     protected override void OnStartup(StartupEventArgs e)
     {
-        Log("startup");
+        Log($"startup  build: {BuildId}");
         base.OnStartup(e);
         Log("startup complete");
+    }
+
+    /// The CI stamp (build.txt next to the exe: commit + run number). "dev" when run
+    /// from a local build without one — the first thing to compare when a report
+    /// sounds like an older build.
+    public static string BuildId { get; } = ReadBuildId();
+
+    private static string ReadBuildId()
+    {
+        try
+        {
+            var path = Path.Combine(AppContext.BaseDirectory, "build.txt");
+            return File.Exists(path) ? File.ReadAllText(path).Trim() : "dev";
+        }
+        catch
+        {
+            return "dev";
+        }
     }
 
     internal static void Log(string message)
