@@ -70,7 +70,7 @@ public partial class MainWindow : Window
         StatusLeft.Text = _projects.HasProject && Session.Document is { } document
             ? $"{document.Width} × {document.Height} px    {document.Layers.Count} layer{(document.Layers.Count == 1 ? "" : "s")}"
             : "";
-        StatusRight.Text = $"Zoom {EditorCanvas.Zoom * 100:0}%";
+        StatusRight.Text = $"Zoom {EditorCanvas.Zoom * 100:0}%    build {App.BuildId}";
     }
 
     // --- tools & brush ---
@@ -347,7 +347,7 @@ public partial class MainWindow : Window
 
     private void About_Click(object sender, RoutedEventArgs e) =>
         MessageBox.Show(this,
-            $"Compositor for Windows {typeof(MainWindow).Assembly.GetName().Version}\n\n" +
+            $"Compositor for Windows {typeof(MainWindow).Assembly.GetName().Version}\nBuild: {App.BuildId}\n\n" +
             "A Windows port of Compositor by Robbie Tilton (robbietilton.com/compositor), MIT licensed.",
             "About Compositor", MessageBoxButton.OK, MessageBoxImage.Information);
 
