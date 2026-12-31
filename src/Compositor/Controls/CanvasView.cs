@@ -18,7 +18,11 @@ public sealed class CanvasView : FrameworkElement
     private readonly EditorSession _session;
     private byte[]? _basePixels;        // layers below the active one, composited (straight RGBA)
     private byte[]? _activePixels;      // the active layer alone (straight RGBA)
-    private WriteableBitmap? _composite;      // base + active, canvas-sized
+    // One persistent bitmap, updated in place per repaint. A fresh WriteableBitmap was
+    // allocated and frozen on every mouse-move of a stroke; rapid allocate+freeze churn
+    // is needless cost and was the standing suspect when strokes appeared only after
+    // unrelated repaints on real hardware.
+    private WriteableBitmap? _composite;
 
     private double _zoom = 1;
     private Vector _offset = new(80, 80);
@@ -30,6 +34,11 @@ public sealed class CanvasView : FrameworkElement
     private Point _dragStart;
     private bool _strokeInProgress;   // true between mouse-down and mouse-up of a paint stroke
     private readonly HashSet<CanvasGuide> _draggedGuides = [];
+
+    // Render-path telemetry (rate-limited to one line per second each).
+    private CGPoint? _lastPaintDoc;
+    private DateTime _lastRebuildLog = DateTime.MinValue;
+    private DateTime _lastRenderLog = DateTime.MinValue;
 
     private const double RulerSize = 20;
 
@@ -129,7 +138,31 @@ public sealed class CanvasView : FrameworkElement
         // layer re-rasterizes until the stroke ends.
         if (!_strokeInProgress || _basePixels is null)
             _basePixels = RenderBase(document);
-        _composite = Combine(_basePixels, _activePixels, width, height);
+        var combined = Combine(_basePixels, _activePixels, width, height);
+        if (combined is null)
+        {
+            _composite = null;
+        }
+        else
+        {
+            if (_composite is null || _composite.PixelWidth != width || _composite.PixelHeight != height)
+                _composite = new WriteableBitmap(width, height, 96, 96, PixelFormats.Pbgra32, null);
+            _composite.WritePixels(new Int32Rect(0, 0, width, height),
+                ToPbgra(combined, width, height), width * 4, 0);
+        }
+        if (_strokeInProgress && (DateTime.Now - _lastRebuildLog).TotalSeconds >= 1)
+        {
+            _lastRebuildLog = DateTime.Now;
+            var sample = "—";
+            if (combined is { } pixels && _lastPaintDoc is { } point)
+            {
+                var x = Math.Clamp((int)point.X, 0, width - 1);
+                var y = Math.Clamp((int)point.Y, 0, height - 1);
+                var at = (y * width + x) * 4;
+                sample = $"{pixels[at]},{pixels[at + 1]},{pixels[at + 2]},{pixels[at + 3]}";
+            }
+            App.Log($"rebuild: combined={(combined is null ? "none" : $"{width}x{height}")} sample@paint={sample}");
+        }
     }
 
     private static byte[]? RenderBase(CanvasDocument document)
@@ -156,10 +189,11 @@ public sealed class CanvasView : FrameworkElement
         return Compositor.Rendering.LayerRenderer.Render(copy);
     }
 
-    private static WriteableBitmap? Combine(byte[]? basis, byte[]? top, int width, int height)
+    /// Blends `top` over `basis` in straight RGBA, whole buffers (null in, null out).
+    private static byte[]? Combine(byte[]? basis, byte[]? top, int width, int height)
     {
-        if (top is null) return basis is null ? null : ToBitmap(basis, width, height);
-        if (basis is null) return ToBitmap(top, width, height);
+        if (top is null) return basis;
+        if (basis is null) return top;
         var blended = new byte[basis.Length];
         for (var i = 0; i < width * height; i++)
         {
@@ -172,14 +206,13 @@ public sealed class CanvasView : FrameworkElement
             blended[i * 4 + 2] = (byte)Math.Round((top[i * 4 + 2] * sourceA + basis[i * 4 + 2] * backdropA * (1 - sourceA)) / outA);
             blended[i * 4 + 3] = (byte)Math.Round(outA * 255);
         }
-        return ToBitmap(blended, width, height);
+        return blended;
     }
 
-    private static WriteableBitmap ToBitmap(byte[] pixels, int width, int height)
+    /// Straight RGBA8 → PBGRA bytes for WPF's Pbgra32 format.
+    private static byte[] ToPbgra(byte[] pixels, int width, int height)
     {
-        var bitmap = new WriteableBitmap(width, height, 96, 96, PixelFormats.Pbgra32, null);
         var converted = new byte[pixels.Length];
-        // Straight RGBA → PBGRA for WPF.
         for (var i = 0; i < width * height; i++)
         {
             var a = pixels[i * 4 + 3] / 255.0;
@@ -188,9 +221,7 @@ public sealed class CanvasView : FrameworkElement
             converted[i * 4 + 2] = (byte)Math.Round(pixels[i * 4 + 2] * a);
             converted[i * 4 + 3] = pixels[i * 4 + 3];
         }
-        bitmap.WritePixels(new Int32Rect(0, 0, width, height), converted, width * 4, 0);
-        bitmap.Freeze();
-        return bitmap;
+        return converted;
     }
 
     protected override void OnRender(DrawingContext context)
@@ -210,6 +241,14 @@ public sealed class CanvasView : FrameworkElement
             Math.Max(0, RenderSize.Width - ruler), Math.Max(0, RenderSize.Height - ruler))));
         var destination = new Rect(DocumentToScreen(new CGPoint(0, 0)),
             new Size(document.Width * _zoom, document.Height * _zoom));
+        if ((DateTime.Now - _lastRenderLog).TotalSeconds >= 1)
+        {
+            _lastRenderLog = DateTime.Now;
+            App.Log($"render: view={RenderSize.Width:0.#}x{RenderSize.Height:0.#} zoom={_zoom:0.###} " +
+                    $"dest=({destination.X:0.#},{destination.Y:0.#},{destination.Width:0.#}x{destination.Height:0.#}) " +
+                    $"composite={(_composite is null ? "none" : $"{_composite.PixelWidth}x{_composite.PixelHeight}")} " +
+                    $"stroke={_strokeInProgress}");
+        }
         DrawCheckerboard(context, destination);
         if (_composite is not null)
         {
@@ -398,6 +437,7 @@ public sealed class CanvasView : FrameworkElement
             {
                 _strokeInProgress = true;
                 _lastDocumentPoint = document;
+                _lastPaintDoc = document;
                 _loggedExtend = false;
                 _session.BeginStroke();   // resolves the active layer first (may grow one)
                 var active = _session.Document!.ActiveLayer;
